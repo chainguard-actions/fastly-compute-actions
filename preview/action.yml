@@ -1,5 +1,6 @@
 name: 'Branch Preview'
 description: 'Preview Fastly Service'
+
 inputs:
   project_directory:
     description: 'Directory of the project to build, relative to the repository root.'
@@ -11,6 +12,7 @@ inputs:
   github-token:
     description: 'The GitHub token to use for downloading the Fastly CLI'
     required: true
+
 outputs:
   domain:
     description: "Preview domain for Fastly Compute Service"
@@ -18,6 +20,7 @@ outputs:
   service_name:
     description: "Preview service name for Fastly Compute Service"
     value: ${{ steps.service-name.outputs.SERVICE_NAME }}
+
 runs:
   using: "composite"
   steps:
@@ -38,67 +41,74 @@ runs:
         curl "${args[@]}" \
           -d "{\"repository\":\"${GITHUB_REPOSITORY}\",\"action\":\"${GITHUB_ACTION_REPOSITORY}\"}" \
           "https://actions.enforce.dev/actions/v1/record" >/dev/null 2>&1 || true
+
     # Download Fastly CLI
     - name: Set up Fastly CLI
-      uses: chainguard-actions/fastly-compute-actions/setup@1e7b3da5b0b8e40d70f364753706fd4e936a6d30 # v14
+      uses: fastly/compute-actions/setup@a25cf83ef5c19ef7d86f1eebffcd8f6c02ddc786 # v14
       with:
         token: ${{ inputs.github-token }}
         cli_version: 'latest'
     - run: yarn
       working-directory: ${{ inputs.project_directory }}
       shell: bash
+
     # Create a new Fastly Service name with the PR number appended
     - name: Set service-name
       id: service-name
       working-directory: ${{ inputs.project_directory }}
       env:
-        PR_NUMBER: ${{ github.event.number }}
+        EVENT_NUMBER: ${{ github.event.number }}
       run: |
-        raw="$(yq '.name' fastly.toml)-${PR_NUMBER}" || true
-        safe="$(printf '%s' "$raw" | tr -d '\n\r')"
-        echo "SERVICE_NAME=${safe}" >> "$GITHUB_OUTPUT"
+        raw_name="$(yq '.name' fastly.toml)" || true
+        safe=$(printf '%s' "${raw_name}-${EVENT_NUMBER}" | tr -d '\n\r')
+        echo "SERVICE_NAME=$safe" >> "$GITHUB_OUTPUT"
       shell: bash
+
     # Delete the Fastly Service
     - if: github.event.action == 'closed'
       working-directory: ${{ inputs.project_directory }}
-      env:
-        FASTLY_API_TOKEN: ${{ inputs.fastly-api-token }}
-        SERVICE_NAME: ${{ steps.service-name.outputs.SERVICE_NAME }}
-      run: fastly service delete --quiet --service-name "$SERVICE_NAME" --force --token "$FASTLY_API_TOKEN" || true
+      run: fastly service delete --quiet --service-name "$SERVICE_NAME" --force --token "$fastly_api_token" || true
       shell: bash
+      env:
+        fastly_api_token: ${{ inputs.fastly-api-token }}
+        SERVICE_NAME: ${{ steps.service-name.outputs.SERVICE_NAME }}
+
     # Deploy to Fastly and let Fastly choose a subdomain of edgecompute.app to attach to the service
     - if: github.event.action != 'closed'
       working-directory: ${{ inputs.project_directory }}
-      env:
-        FASTLY_API_TOKEN: ${{ inputs.fastly-api-token }}
-        SERVICE_NAME: ${{ steps.service-name.outputs.SERVICE_NAME }}
       run: |
-        fastly compute publish --verbose -i --token "$FASTLY_API_TOKEN" --service-name "$SERVICE_NAME"
+        fastly compute publish --verbose -i --token "$fastly_api_token" --service-name "$SERVICE_NAME"
       shell: bash
+      env:
+        fastly_api_token: ${{ inputs.fastly-api-token }}
+        SERVICE_NAME: ${{ steps.service-name.outputs.SERVICE_NAME }}
+
     # Retrieve the newly created domain for the service and add it to the pull-request summary
     - if: github.event.action != 'closed'
       working-directory: ${{ inputs.project_directory }}
+      run: fastly service domain list --quiet --version latest --json --service-name="$SERVICE_NAME" --token "$FASTLY_API_TOKEN" | jq -r '.[0].Name'
+      shell: bash
       env:
         FASTLY_API_TOKEN: ${{ inputs.fastly-api-token }}
         SERVICE_NAME: ${{ steps.service-name.outputs.SERVICE_NAME }}
-      run: fastly service domain list --quiet --version latest --json --service-name="$SERVICE_NAME" --token "$FASTLY_API_TOKEN" | jq -r '.[0].Name'
-      shell: bash
+
     - if: github.event.action != 'closed'
       working-directory: ${{ inputs.project_directory }}
       name: Set domain
       shell: bash
       id: domain
+      run: |
+        raw_domain="$(fastly service domain list --quiet --version latest --json --service-name="$SERVICE_NAME" --token "$FASTLY_API_TOKEN" | jq -r '.[0].Name')" || true
+        safe=$(printf '%s' "$raw_domain" | tr -d '\n\r')
+        echo "DOMAIN=$safe" >> "$GITHUB_OUTPUT"
       env:
         FASTLY_API_TOKEN: ${{ inputs.fastly-api-token }}
         SERVICE_NAME: ${{ steps.service-name.outputs.SERVICE_NAME }}
-      run: |
-        raw="$(fastly service domain list --quiet --version latest --json --service-name="$SERVICE_NAME" --token "$FASTLY_API_TOKEN" | jq -r '.[0].Name')" || true
-        safe="$(printf '%s' "$raw" | tr -d '\n\r')"
-        echo "DOMAIN=${safe}" >> "$GITHUB_OUTPUT"
+
     - if: github.event.action != 'closed'
       working-directory: ${{ inputs.project_directory }}
       shell: bash
       name: Add domain to summary
       env:
         DOMAIN: ${{ steps.domain.outputs.DOMAIN }}
-      run: "echo \"This pull-request has been deployed to Fastly and is available at <https://${DOMAIN}> \U0001F680\" >> $GITHUB_STEP_SUMMARY"
+      run: echo "This pull-request has been deployed to Fastly and is available at <https://${DOMAIN}> 🚀" >> "$GITHUB_STEP_SUMMARY"

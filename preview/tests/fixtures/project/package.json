@@ -1,9 +1,0 @@
-{
-  "name": "test-fastly-project",
-  "version": "1.0.0",
-  "description": "Minimal test project for Fastly Compute action",
-  "scripts": {
-    "build": "echo 'build'"
-  },
-  "dependencies": {}
-}
